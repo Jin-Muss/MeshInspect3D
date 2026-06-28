@@ -1,0 +1,13 @@
+# Entornos virtuales
+venv/
+.venv/
+env/
+
+# Temporales de compilación (PyInstaller)
+build/
+dist/
+*.spec
+
+# Caché de Python
+__pycache__/
+*.pyc
