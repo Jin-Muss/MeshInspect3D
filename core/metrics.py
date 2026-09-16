@@ -2,6 +2,7 @@
 import numpy as np
 import trimesh
 from scipy.spatial import cKDTree
+from scipy.special import iv
 
 def obtener_centroide_seguro(mesh) -> np.ndarray:
     """Calcula el centroide evitando valores indeterminados NaN o Inf."""
@@ -47,6 +48,131 @@ def obtener_puntos_malla_o_nube(mesh, num_puntos: int) -> np.ndarray:
             return vertices[indices]
         puntos, _ = trimesh.sample.sample_surface(mesh, num_puntos)
         return puntos
+
+def calcular_regularidad_vmf(mesh, max_samples: int = 15000) -> float:
+    """
+    Mide la regularidad geométrica mediante una mezcla de von Mises-Fisher (vMF) sobre normales de caras.
+    Banerjee et al. (2005) / Taghia et al. (2014).
+    """
+    if not hasattr(mesh, 'faces') or mesh.faces is None or len(mesh.faces) < 10:
+        return 0.0
+
+    normals = mesh.face_normals
+    norms = np.linalg.norm(normals, axis=1)
+    valid_normals = normals[norms > 1e-6]
+
+    if len(valid_normals) < 10:
+        return 0.0
+
+    # Submuestreo defensivo para mantener la fluidez en mallas densas
+    if len(valid_normals) > max_samples:
+        np.random.seed(42)
+        idx_sample = np.random.choice(len(valid_normals), max_samples, replace=False)
+        valid_normals = valid_normals[idx_sample]
+
+    X = valid_normals / np.linalg.norm(valid_normals, axis=1, keepdims=True)
+    N, d = X.shape
+
+    def bessel_ratio(kappa: float, d: int = 3) -> float:
+        if kappa < 1e-10:
+            return 0.0
+        if d == 3:
+            return (1.0 / np.tanh(kappa)) - (1.0 / kappa)
+        p = d / 2
+        return iv(p, kappa) / (iv(p - 1, kappa) + 1e-300)
+
+    def invert_bessel_ratio(r_bar: float, d: int = 3) -> float:
+        if r_bar < 1e-6:
+            return 0.0
+        if r_bar > 1.0 - 1e-6:
+            return 1e4
+
+        kappa = r_bar * (d - r_bar**2) / (1.0 - r_bar**2 + 1e-10)
+
+        for _ in range(5):
+            a = bessel_ratio(kappa, d)
+            if abs(a - r_bar) < 1e-8:
+                break
+            da = 1.0 - a**2 - ((d - 1) / (kappa + 1e-10)) * a
+            if abs(da) < 1e-10:
+                break
+            kappa = kappa - (a - r_bar) / (da + 1e-10)
+            kappa = max(kappa, 1e-6)
+
+        return float(kappa)
+
+    def log_vmf_density(X, mu, kappa, d=3):
+        if kappa < 1e-10:
+            return np.full(len(X), -np.log(4 * np.pi))
+        log_c = (
+            np.log(kappa + 1e-300)
+            - np.log(4 * np.pi)
+            - np.log(np.sinh(kappa) + 1e-300)
+        )
+        return log_c + kappa * (X @ mu)
+
+    def fit_movmf(X, K, max_iter=50, tol=1e-4):
+        N, d = X.shape
+        idx = np.random.choice(N, K, replace=False)
+        mus = X[idx] / np.linalg.norm(X[idx], axis=1, keepdims=True)
+        kappas = np.ones(K)
+        pis = np.ones(K) / K
+        log_likelihood_prev = -np.inf
+
+        for _ in range(max_iter):
+            log_r = np.zeros((N, K))
+            for k in range(K):
+                log_r[:, k] = np.log(pis[k] + 1e-300) + log_vmf_density(X, mus[k], kappas[k], d)
+
+            log_r -= log_r.max(axis=1, keepdims=True)
+            r = np.exp(log_r)
+            r /= r.sum(axis=1, keepdims=True) + 1e-300
+
+            log_likelihood = np.sum(np.log(r.sum(axis=1) + 1e-300))
+            N_k = r.sum(axis=0)
+            pis = N_k / N
+
+            for k in range(K):
+                if N_k[k] < 1e-10:
+                    mus[k] = X[np.random.choice(N)]
+                    kappas[k] = 1.0
+                    continue
+
+                weighted_sum = r[:, k] @ X
+                norm = np.linalg.norm(weighted_sum)
+                mus[k] = weighted_sum / (norm + 1e-300)
+                r_bar = norm / N_k[k]
+                kappas[k] = invert_bessel_ratio(min(r_bar, 0.999))
+
+            if abs(log_likelihood - log_likelihood_prev) < tol:
+                break
+            log_likelihood_prev = log_likelihood
+
+        return mus, kappas, pis, log_likelihood
+
+    def compute_bic(ll, K, N, d=3):
+        n_params = K * (d + 1)
+        return -2 * ll + n_params * np.log(N)
+
+    best = None
+    best_bic = np.inf
+    K_range = range(2, min(7, N // 5) + 1)
+
+    for K in K_range:
+        np.random.seed(42)
+        mus, kappas, pis, ll = fit_movmf(X, K)
+        bic = compute_bic(ll, K, N)
+        if bic < best_bic:
+            best_bic = bic
+            best = (K, mus, kappas, pis, ll)
+
+    if best is None:
+        return 0.5
+
+    _, _, kappas, pis, _ = best
+    mean_kappa = float(np.dot(pis, kappas))
+    score = 1.0 - (1.0 / (1.0 + np.log1p(mean_kappa)))
+    return score
 
 def extraer_geometria_modular(mesh: trimesh.Trimesh, nombre_modelo: str, metricas_activas: dict) -> dict:
     """Calcula métricas intrínsecas asignando N/A si el formato carece de topología sólida."""
@@ -117,6 +243,15 @@ def extraer_geometria_modular(mesh: trimesh.Trimesh, nombre_modelo: str, metrica
 
     if metricas_activas.get("Varianza de longitud de aristas", True):
         resultado["Varianza de longitud de aristas"] = "N/A" if (es_nube or len(mesh.edges) == 0) else round(np.var(mesh.edges_unique_length), 4)
+
+    if metricas_activas.get("Regularidad arquitectónica (vMF)", True):
+        if es_nube:
+            resultado["Regularidad arquitectónica (vMF)"] = "N/A"
+        else:
+            try:
+                resultado["Regularidad arquitectónica (vMF)"] = round(calcular_regularidad_vmf(mesh), 4)
+            except Exception:
+                resultado["Regularidad arquitectónica (vMF)"] = "N/A"
 
     if metricas_activas.get("Complejidad geométrica", True):
         resultado["Complejidad geométrica"] = 1.0 if v_count < 50000 else max(0.1, 1.0 - (np.log10(v_count) - 4) * 0.165)

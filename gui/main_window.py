@@ -35,7 +35,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("MeshInspect 3D")
-        self.resize(900, 700)
+        self.resize(900, 720)
         self.setMinimumSize(500, 500)
 
         self.centro = QWidget()
@@ -92,7 +92,7 @@ class MainWindow(QMainWindow):
 
         self.sub_malla = QGroupBox("TOPOLOGÍA Y CALIDAD DE MALLA")
         lay_malla = QVBoxLayout(self.sub_malla)
-        for m in ["Estanqueidad de la malla", "Bordes no múltiples", "Consistencia de normales", "Varianza de longitud de aristas"]:
+        for m in ["Estanqueidad de la malla", "Bordes no múltiples", "Consistencia de normales", "Varianza de longitud de aristas", "Regularidad arquitectónica (vMF)"]:
             cb = QCheckBox(m.upper())
             cb.setChecked(True)
             lay_malla.addWidget(cb)

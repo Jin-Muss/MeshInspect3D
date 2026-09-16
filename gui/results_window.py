@@ -7,7 +7,8 @@ class ResultsWindow(QWidget):
         "Modelo", "Recuento de vértices", "Recuento de polígonos (Caras)",
         "Área superficial", "Volumen", "Relación de aspecto", "Densidad de vértices",
         "Estanqueidad de la malla", "Bordes no múltiples", "Consistencia de normales",  
-        "Varianza de longitud de aristas", "Complejidad geométrica", "Nivel de detalle (LOD)"
+        "Varianza de longitud de aristas", "Regularidad arquitectónica (vMF)",
+        "Complejidad geométrica", "Nivel de detalle (LOD)"
     ]
     
     ORDEN_DISTANCIAS = [
@@ -21,7 +22,7 @@ class ResultsWindow(QWidget):
         self.exportar_callback = on_export_callback
 
         self.setWindowTitle("Panel de Métricas")
-        self.resize(1150, 450)
+        self.resize(1200, 450)
         self.setWindowFlags(Qt.WindowType.Window)
 
         layout_principal = QVBoxLayout(self)
